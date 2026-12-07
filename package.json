@@ -27,11 +27,11 @@
   "author": "xxss0903",
   "main": "src/DrawStampUtils.ts",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
-    "preview": "vite preview",
+    "dev": "vite --config config/vite.config.ts",
+    "build": "vite build --config config/vite.config.ts",
+    "preview": "vite preview --config config/vite.config.ts",
     "batch": "node scripts/batch-generate.js",
-    "test": "vitest run"
+    "test": "vitest run --config config/vitest.config.ts"
   },
   "dependencies": {
     "jszip": "^3.10.1",

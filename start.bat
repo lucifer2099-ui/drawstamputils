@@ -26,6 +26,6 @@ if not exist node_modules (
 rem 2. Start Vite dev server and open in browser
 echo [Info] Starting Vite dev server and opening editor in browser...
 echo.
-call npx vite --open
+call npx vite --config config/vite.config.ts --open
 
 pause

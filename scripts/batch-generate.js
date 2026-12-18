@@ -162,6 +162,7 @@ async function main() {
     console.log('⚡ 正在启动临时印章渲染服务器...');
     const server = await createServer({
         root: rootDir,
+        configFile: path.join(rootDir, 'config', 'vite.config.ts'),
         server: {
             port: 5199,
             host: 'localhost',

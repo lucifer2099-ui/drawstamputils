@@ -33,6 +33,14 @@
           />
           {{ t('stamp.aging.manual') }}
         </label>
+        <label class="checkbox-label">
+          <input
+            type="checkbox"
+            :checked="config.realisticPostProcess?.enable ?? false"
+            @change="updateRealisticEnable"
+          />
+          真实纸张与拍照成像导出（倾斜/微离焦/纸纹）
+        </label>
         <button @click="refreshAgingEffect" class="refresh-button">
           {{ t('stamp.aging.refresh') }}
         </button>
@@ -57,6 +65,56 @@
               @input="updateAgingIntensity"
             />
             <button type="button" class="range-btn" @click.stop="adjustIntensity(0.1)">▶</button>
+          </div>
+        </div>
+
+        <!-- 物理印泥与手压梯度高级参数 -->
+        <div v-if="config.agingEffect.applyAging && config.agingEffect.agingMode !== 'legacy'" class="range-item">
+          <div class="range-header">
+            <span class="range-label-text">手压偏心轻重梯度</span>
+            <span class="range-value-display">[ {{ config.agingEffect.pressureGradient ?? 55 }}% ]</span>
+          </div>
+          <div class="range-container">
+            <input
+              type="range"
+              :value="config.agingEffect.pressureGradient ?? 55"
+              min="0"
+              max="100"
+              step="1"
+              @input="updatePhysicalField('pressureGradient', $event)"
+            />
+          </div>
+        </div>
+        <div v-if="config.agingEffect.applyAging && config.agingEffect.agingMode !== 'legacy'" class="range-item">
+          <div class="range-header">
+            <span class="range-label-text">印油浸润饱满度</span>
+            <span class="range-value-display">[ {{ config.agingEffect.inkWetness ?? 58 }}% ]</span>
+          </div>
+          <div class="range-container">
+            <input
+              type="range"
+              :value="config.agingEffect.inkWetness ?? 58"
+              min="0"
+              max="100"
+              step="1"
+              @input="updatePhysicalField('inkWetness', $event)"
+            />
+          </div>
+        </div>
+        <div v-if="config.agingEffect.applyAging && config.agingEffect.agingMode !== 'legacy'" class="range-item">
+          <div class="range-header">
+            <span class="range-label-text">毛细渗墨与外圈压痕</span>
+            <span class="range-value-display">[ {{ config.agingEffect.edgeBleed ?? 52 }}% ]</span>
+          </div>
+          <div class="range-container">
+            <input
+              type="range"
+              :value="config.agingEffect.edgeBleed ?? 52"
+              min="0"
+              max="100"
+              step="1"
+              @input="updateEdgeAndHollow($event)"
+            />
           </div>
         </div>
 
@@ -136,6 +194,47 @@ const updateManualAging = (event: Event) => {
   const checked = (event.target as HTMLInputElement).checked
   emit('update-config', (config) => {
     config.openManualAging = checked
+  })
+  emit('refresh-aging-effect')
+}
+
+const updateRealisticEnable = (event: Event) => {
+  const checked = (event.target as HTMLInputElement).checked
+  emit('update-config', (config) => {
+    if (!config.realisticPostProcess) {
+      config.realisticPostProcess = {
+        enable: checked,
+        rotationRange: 14,
+        paddingMm: 5.2,
+        offsetJitterMm: 1.2,
+        paperTexture: 42,
+        defocusBlur: 0.56,
+        chromaticSpread: 0.22,
+        sensorNoise: 1.45,
+        jpegQuality: 0.88
+      }
+    } else {
+      config.realisticPostProcess.enable = checked
+    }
+  })
+}
+
+const updatePhysicalField = (
+  key: 'pressureGradient' | 'inkWetness' | 'edgeBleed' | 'hollowRingStrength' | 'smudgeStrength',
+  event: Event
+) => {
+  const value = Number((event.target as HTMLInputElement).value)
+  emit('update-config', (config) => {
+    config.agingEffect[key] = value
+  })
+  emit('refresh-aging-effect')
+}
+
+const updateEdgeAndHollow = (event: Event) => {
+  const value = Number((event.target as HTMLInputElement).value)
+  emit('update-config', (config) => {
+    config.agingEffect.edgeBleed = value
+    config.agingEffect.hollowRingStrength = value
   })
   emit('refresh-aging-effect')
 }

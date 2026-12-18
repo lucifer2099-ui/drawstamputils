@@ -1,4 +1,4 @@
-import { IAgingEffect, ICode, ICompany, IDrawImage, IDrawStampConfig, IDrawStar, IInnerCircle, ILineConfig, IRoughEdge, ISecurityPattern, IShowRuler, ISvgShape, IStampType, ITaxNumber } from "../DrawStampTypes";
+import { IAgingEffect, ICode, ICompany, IDrawImage, IDrawStampConfig, IDrawStar, IInnerCircle, ILineConfig, IRealisticPostProcess, IRoughEdge, ISecurityPattern, IShowRuler, ISvgShape, IStampType, ITaxNumber } from "../DrawStampTypes";
 
 export class InitDrawStampConfigsUtils {
 
@@ -112,11 +112,30 @@ export class InitDrawStampConfigsUtils {
     }
     // 印章编码列表（支持多条编码），默认将单个 stampCode 作为第一条
     private stampCodeList: ICode[] = [this.stampCode]
-    // 做旧效果
+    // 做旧效果（默认物理受压场与连通磨损模型）
     private agingEffect: IAgingEffect = {
         applyAging: false,
-        agingIntensity: 50,
-        agingEffectParams: []
+        agingIntensity: 32,
+        agingEffectParams: [],
+        agingMode: 'physical',
+        pressureGradient: 55,
+        inkWetness: 58,
+        edgeBleed: 52,
+        hollowRingStrength: 50,
+        smudgeStrength: 32,
+        manualAgingPoints: []
+    }
+    // 真实光学成像与盖章姿态后处理
+    private realisticPostProcess: IRealisticPostProcess = {
+        enable: false,
+        rotationRange: 14,
+        paddingMm: 5.2,
+        offsetJitterMm: 1.2,
+        paperTexture: 42,
+        defocusBlur: 0.56,
+        chromaticSpread: 0.22,
+        sensorNoise: 1.45,
+        jpegQuality: 0.88
     }
     // 外圈圆
     private outBorder: IInnerCircle = {
@@ -244,7 +263,8 @@ export class InitDrawStampConfigsUtils {
         offsetX: 0,
         offsetY: 0,
         mmToPixel: 0,
-        outBorder: this.outBorder
+        outBorder: this.outBorder,
+        realisticPostProcess: this.realisticPostProcess
     }
 
 

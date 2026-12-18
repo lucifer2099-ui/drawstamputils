@@ -99,7 +99,14 @@ export class DrawCompanyUtils {
         ctx.direction = rtl ? 'rtl' : 'ltr'
 
         const borderOffset = company.borderOffset * this.mmToPixel
-        const segments = getArcSegments(company.companyName, rtl)
+        const rawSegments = getArcSegments(company.companyName, rtl)
+        const segments = rtl
+          ? rawSegments
+          : rawSegments.map((s) => {
+              if (s.text === '（' || s.text === '）') return { ...s, units: 0.64 }
+              if (s.text === '(' || s.text === ')') return { ...s, units: 0.54 }
+              return s
+            })
         const spaceUnits = rtl && segments.length > 1 ? 1 : 0
         const totalUnits =
           segments.reduce((sum, s) => sum + s.units, 0) + Math.max(0, segments.length - 1) * spaceUnits
@@ -138,28 +145,24 @@ export class DrawCompanyUtils {
           return
         }
       
-        // 计算字符位置时考虑椭圆文字调整
-        if (company.adjustEllipseText) {
+        // 仅在真正扁椭圆（长短轴差异 > 2%）且开启椭圆文字调整时应用非均匀角度补偿，避免正圆印章产生字距撕裂
+        const ellipseFlatnessRatio = Math.abs(radiusX - radiusY) / Math.max(1, radiusX, radiusY)
+        if (company.adjustEllipseText && ellipseFlatnessRatio > 0.02) {
           const characters = segmentGraphemes(company.companyName)
           const characterCount = characters.length
           const anglePerChar = totalAngle / Math.max(1, characterCount)
-          let halfCharCount = 0
-          if(characterCount % 2 !== 0){
-            halfCharCount = characterCount / 2
-          }else{
-            halfCharCount = (characterCount + 1) / 2
-          }
+          const midIndex = (characterCount - 1) / 2
+          const denom = Math.max(1, characterCount / 2)
       
           characters.forEach((char, index) => {
-            // 计算当前字符的角度，包含椭圆调整
-            const halfIndex = halfCharCount - index - 1
-            const adjustmentFactor = Math.pow(halfIndex / halfCharCount, 2)
-            const additionalAngle = adjustmentFactor * anglePerChar * company.adjustEllipseTextFactor
-            const indexValue = index - halfCharCount
-            const factor = indexValue / Math.abs(indexValue)
+            // 对称计算当前字符相对中心的偏移角度补偿
+            const deltaFromMid = index - midIndex
+            const adjustmentFactor = Math.pow(Math.abs(deltaFromMid) / denom, 2)
+            const additionalAngle = adjustmentFactor * anglePerChar * company.adjustEllipseTextFactor * ellipseFlatnessRatio * 2
+            const factor = Math.sign(deltaFromMid)
       
             let angle = startAngle + direction * anglePerChar * (index + 0.5)
-            angle += additionalAngle * factor
+            angle += direction * additionalAngle * factor
       
             // 计算字符位置
             let x = centerX + Math.cos(angle) * (radiusX - fontSize - borderOffset)
@@ -339,7 +342,9 @@ export class DrawCompanyUtils {
                 }
             })
 
-            this.drawChar(ctx, seg.text, company, fontSize, 'bottom', 0, 0)
+            const glyphOffsetX =
+              seg.text === '（' ? -fontSize * 0.14 : seg.text === '）' ? fontSize * 0.14 : 0
+            this.drawChar(ctx, seg.text, company, fontSize, 'bottom', glyphOffsetX, 0)
             ctx.restore()
 
             accUnits += seg.units + spaceUnits

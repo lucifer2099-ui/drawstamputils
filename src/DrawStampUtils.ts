@@ -21,6 +21,7 @@ import { DrawCodeUtils } from './utils/DrawCodeUtils'
 import { DrawStampTypeUtils } from './utils/DrawStampTypeUtils'
 import { DrawTaxNumberUtils } from './utils/DrawTaxNumberUtils'
 import { SvgCacheUtils } from './utils/SvgCacheUtils'
+import { applyPhysicalStampAging, PhysicalStampContext, renderRealisticStampedDocument } from './utils/StampPhysicsEngine'
 // 标尺宽度
 const RULER_WIDTH = 8
 // 标尺高度
@@ -155,37 +156,40 @@ export class DrawStampUtils {
      * @param intensity
      */
     addManualAgingEffect(x: number, y: number, intensityFactor: number) {
-        const radius = 1 * this.mmToPixel; // 直径3mm，半径1.5mm
+        const radius = 1.5 * this.mmToPixel; // 直径3mm，半径1.5mm
 
         // 考虑印章偏移量
         const adjustedX = x - this.stampOffsetX * this.mmToPixel;
         const adjustedY = y - this.stampOffsetY * this.mmToPixel;
 
-        for (let i = 0; i < 10; i++) {
-            // 将点击的地方增加一个做旧数据到做旧的列表里面
-            this.drawStampConfigs.agingEffect.agingEffectParams.push({
-                x: adjustedX,
-                y: adjustedY,
-                noiseSize: Math.random() * 3 + 1,
-                noise: Math.random() * 200 * intensityFactor,
-                strongNoiseSize: Math.random() * 5 + 2,
-                strongNoise: Math.random() * 250 * intensityFactor + 5,
-                fade: Math.random() * 50 * intensityFactor,
+        if (this.drawStampConfigs.agingEffect.agingMode === 'legacy') {
+            for (let i = 0; i < 10; i++) {
+                this.drawStampConfigs.agingEffect.agingEffectParams.push({
+                    x: adjustedX,
+                    y: adjustedY,
+                    noiseSize: Math.random() * 3 + 1,
+                    noise: Math.random() * 200 * intensityFactor,
+                    strongNoiseSize: Math.random() * 5 + 2,
+                    strongNoise: Math.random() * 250 * intensityFactor + 5,
+                    fade: Math.random() * 50 * intensityFactor,
+                    seed: Math.random()
+                })
+            }
+        } else {
+            if (!this.drawStampConfigs.agingEffect.manualAgingPoints) {
+                this.drawStampConfigs.agingEffect.manualAgingPoints = []
+            }
+            this.drawStampConfigs.agingEffect.manualAgingPoints.push({
+                x,
+                y,
+                radius,
+                intensity: Math.max(0.25, Math.min(1, intensityFactor)),
                 seed: Math.random()
             })
         }
 
         // 立即刷新画布以显示效果
         this.refreshStamp(false, false);
-
-        // 绘制鼠标点击效果
-        this.canvasCtx.save();
-        this.canvasCtx.globalCompositeOperation = 'destination-out'; // 改变这里
-        this.canvasCtx.beginPath();
-        this.canvasCtx.arc(x, y, radius, 0, Math.PI * 2, true);
-        this.canvasCtx.fillStyle = 'rgba(255, 255, 255, 0.5)'; // 使用白色，但透明度降低
-        this.canvasCtx.fill();
-        this.canvasCtx.restore();
     }
 
     // 设置绘制印章的配置，比如可以保存某些印章的配置，然后保存之后直接设置绘制，更加方便
@@ -697,16 +701,22 @@ export class DrawStampUtils {
             }
         }
 
-        // 使用保存的参数绘制毛边
-        this.drawStampConfigs.roughEdge.roughEdgeParams.forEach(({angle, size}) => {
-            const x = centerX + Math.cos(angle) * (radiusX + outwardShift);
-            const y = centerY + Math.sin(angle) * (radiusY + outwardShift);
+        // 使用保存的参数绘制自然扁平纤维状毛边（替代呆板正圆孔洞）
+        this.drawStampConfigs.roughEdge.roughEdgeParams.forEach(({angle, size, opacity}, idx) => {
+            if (size <= 0) return;
+            // 内外沿交替微扰，贴近橡胶边缘磨损与纸张纤维切口
+            const sideJitter = ((idx % 3) - 1) * borderWidth * 0.28;
+            const shiftPx = Math.abs(outwardShift) > borderWidth ? (outwardShift > 0 ? borderWidth * 0.42 : -borderWidth * 0.42) : outwardShift;
+            const x = centerX + Math.cos(angle) * (radiusX + shiftPx + sideJitter);
+            const y = centerY + Math.sin(angle) * (radiusY + shiftPx + sideJitter);
+            const rx = Math.max(0.4, size * this.mmToPixel * 0.72);
+            const ry = Math.max(0.25, rx * (0.28 + ((idx * 37) % 10) * 0.035));
+            const rot = angle + Math.PI / 2 + (((idx * 19) % 11) - 5) * 0.12;
 
-            if (size > 0) {
-                ctx.beginPath();
-                ctx.arc(x, y, size * this.mmToPixel, 0, Math.PI * 2);
-                ctx.fill();
-            }
+            ctx.globalAlpha = opacity ?? (0.55 + ((idx * 23) % 10) * 0.045);
+            ctx.beginPath();
+            ctx.ellipse(x, y, rx, ry, rot, 0, Math.PI * 2);
+            ctx.fill();
         });
 
         ctx.restore();
@@ -722,9 +732,41 @@ export class DrawStampUtils {
         ctx: CanvasRenderingContext2D,
         width: number,
         height: number,
-        forceRefresh: boolean = false
+        forceRefresh: boolean = false,
+        physCtx?: PhysicalStampContext
     ) {
         if (!this.drawStampConfigs.agingEffect.applyAging) return;
+
+        // 默认采用真实物理受压场 + 橡胶浸润 + 连通磨损模型
+        if (this.drawStampConfigs.agingEffect.agingMode !== 'legacy') {
+            const borderWidthPx = (this.drawStampConfigs.outBorder.drawInnerCircle
+                ? this.drawStampConfigs.outBorder.innerCircleLineWidth
+                : 1.2) * this.mmToPixel;
+            const effectivePhysCtx: PhysicalStampContext = physCtx ?? {
+                centerX: (this.drawStampConfigs.width / 2) * this.mmToPixel + RULER_WIDTH * this.mmToPixel + this.stampOffsetX * this.mmToPixel,
+                centerY: (this.drawStampConfigs.height / 2) * this.mmToPixel + RULER_HEIGHT * this.mmToPixel + this.stampOffsetY * this.mmToPixel,
+                radiusX: ((this.drawStampConfigs.width * this.mmToPixel) - borderWidthPx) / 2,
+                radiusY: ((this.drawStampConfigs.height * this.mmToPixel) - borderWidthPx) / 2,
+                borderWidthPx,
+                mmToPixel: this.mmToPixel,
+                primaryColor: this.drawStampConfigs.primaryColor,
+                isEllipse: true
+            };
+            // 清空旧版庞大的逐像素噪点数组，避免序列化 JSON 膨胀至数 MB
+            if (this.drawStampConfigs.agingEffect.agingEffectParams && this.drawStampConfigs.agingEffect.agingEffectParams.length > 0) {
+                this.drawStampConfigs.agingEffect.agingEffectParams = [];
+            }
+            applyPhysicalStampAging(
+                ctx,
+                width,
+                height,
+                this.drawStampConfigs.agingEffect,
+                effectivePhysCtx,
+                forceRefresh
+            );
+            return;
+        }
+
         const imageData = ctx.getImageData(0, 0, width, height);
         const data = imageData.data;
 
@@ -816,6 +858,62 @@ export class DrawStampUtils {
     }
 
     /**
+     * 从主画布对称裁切出印章区域，并在开启真实成像退化时执行纸张/姿态/镜头后处理
+     */
+    private buildExportCanvas(
+        saveCanvas: HTMLCanvasElement,
+        saveCtx: CanvasRenderingContext2D,
+        stampWidth: number,
+        stampHeight: number,
+        imagePadding: number,
+        allowRealisticPost: boolean,
+        targetWidth?: number,
+        targetHeight?: number
+    ): HTMLCanvasElement {
+        saveCtx.clearRect(0, 0, stampWidth, stampHeight)
+
+        const effectiveOffsetMmX = this.drawStampConfigs.offsetX ?? this.stampOffsetX
+        const effectiveOffsetMmY = this.drawStampConfigs.offsetY ?? this.stampOffsetY
+        const centerOnMainX = (this.drawStampConfigs.width / 2) * 10 + (RULER_WIDTH + effectiveOffsetMmX) * this.mmToPixel
+        const centerOnMainY = (this.drawStampConfigs.height / 2) * 10 + (RULER_HEIGHT + effectiveOffsetMmY) * this.mmToPixel
+
+        const sx = centerOnMainX - stampWidth / 2
+        const sy = centerOnMainY - stampHeight / 2
+
+        saveCtx.drawImage(
+            this.canvas,
+            sx,
+            sy,
+            stampWidth,
+            stampHeight,
+            0,
+            0,
+            stampWidth,
+            stampHeight
+        )
+
+        let processedCanvas: HTMLCanvasElement = saveCanvas
+        const postCfg = this.drawStampConfigs.realisticPostProcess
+        if (allowRealisticPost && postCfg && postCfg.enable) {
+            processedCanvas = renderRealisticStampedDocument(saveCanvas, this.mmToPixel, postCfg)
+        }
+
+        const exportWidth = targetWidth && targetWidth > 0 ? targetWidth : processedCanvas.width
+        const exportHeight = targetHeight && targetHeight > 0 ? targetHeight : processedCanvas.height
+        if (exportWidth !== processedCanvas.width || exportHeight !== processedCanvas.height) {
+            const scaledCanvas = document.createElement('canvas')
+            scaledCanvas.width = exportWidth
+            scaledCanvas.height = exportHeight
+            const scaledCtx = scaledCanvas.getContext('2d')
+            if (scaledCtx) {
+                scaledCtx.drawImage(processedCanvas, 0, 0, exportWidth, exportHeight)
+                return scaledCanvas
+            }
+        }
+        return processedCanvas
+    }
+
+    /**
      * 将印章保存为PNG图片
      * @param outputSize 输出图片的尺寸
      */
@@ -825,14 +923,18 @@ export class DrawStampUtils {
         targetWidth?: number,
         targetHeight?: number
     ) {
-        // 图像与边框的间距
-        let imagePadding = 1
-        let maxStampSize = Math.max(this.drawStampConfigs.width, this.drawStampConfigs.height)
-        let stampWidth = (this.drawStampConfigs.width + imagePadding*2) * this.mmToPixel
-        let stampHeight = (this.drawStampConfigs.height + imagePadding*2) * this.mmToPixel
-        // 输出图片的尺寸
-        let outputSize = (maxStampSize + imagePadding) * this.mmToPixel
+        // 图像与边框的间距（预留 1.5mm 以完整保留边缘毛细溢墨）
+        const imagePadding = 1.5
+        const stampWidth = (this.drawStampConfigs.width + imagePadding * 2) * this.mmToPixel
+        const stampHeight = (this.drawStampConfigs.height + imagePadding * 2) * this.mmToPixel
         // 首先隐藏虚线
+        const originRuler = { ...this.drawStampConfigs.ruler }
+        const origScale = this.scale
+        const origOffsetX = this.offsetX
+        const origOffsetY = this.offsetY
+        this.scale = 1
+        this.offsetX = 0
+        this.offsetY = 0
         this.drawStampConfigs.ruler.showCrossLine = false
         this.drawStampConfigs.ruler.showRuler = false
         this.drawStampConfigs.ruler.showDashLine = false
@@ -841,63 +943,31 @@ export class DrawStampUtils {
         this.drawStampConfigs.ruler.showCurrentPositionText = false
         this.refreshStamp()
         setTimeout(() => {
-            // 创建一个新的 canvas 元素，大小为 outputSize x outputSize
             const saveCanvas = document.createElement('canvas')
             saveCanvas.width = stampWidth
             saveCanvas.height = stampHeight
             const saveCtx = saveCanvas.getContext('2d')
             if (!saveCtx) return
-            // 清除画布，使背景透明
-            saveCtx.clearRect(0, 0, stampWidth, stampHeight)
-            /*
-+            image	绘制到画板的图像资源，可以是任何的 canvas 图像源 ( CanvasImageSource)，例如：HTMLImageElement，HTMLVideoElement，或者 HTMLCanvasElement
-            dx	绘制图像时起点的 X 轴位置
-            dy	绘制图像时起点的 Y 轴位置
-            dWidth	在目标画布上绘制图像的宽度。 允许对绘制的图像进行缩放，如果不传递，绘制图像 如果不说明， 在绘制时图片宽度不会缩放
-            dHeight	在目标画布上绘制图像的高度。 允许对绘制的图像进行缩放。 如果不说明， 在绘制时图片高度不会缩放
-            sx	截取图像时指定起点的 X 坐标
-            sy	截取图像时指定起点的 Y 坐标
-            sWidth	图像截取的高度
-            sHeight	图像截取的宽度
-             */
-            // 将原始 canvas 中的印章部分绘制到新的 canvas 上，并调整大小
-            saveCtx.drawImage(
-                this.canvas,
-                RULER_WIDTH*this.mmToPixel + this.stampOffsetX * this.mmToPixel,
-                RULER_HEIGHT*this.mmToPixel + this.stampOffsetY * this.mmToPixel,
+
+            const useRealistic = format !== 'svg'
+            const outputCanvas = this.buildExportCanvas(
+                saveCanvas,
+                saveCtx,
                 stampWidth,
                 stampHeight,
-                imagePadding * this.mmToPixel,
-                imagePadding * this.mmToPixel,
-                stampWidth,
-                stampHeight
+                imagePadding,
+                useRealistic,
+                targetWidth,
+                targetHeight
             )
-
-            // 如果启用了做旧效果，在新的 canvas 上应用做旧效果
-            if (this.drawStampConfigs.agingEffect.applyAging) {
-                this.addAgingEffect(saveCtx, stampWidth, stampHeight, false)
-            }
-
-            // 如果需要自定义导出尺寸，创建缩放后的画布
-            let outputCanvas = saveCanvas
-            const exportWidth = targetWidth && targetWidth > 0 ? targetWidth : stampWidth
-            const exportHeight = targetHeight && targetHeight > 0 ? targetHeight : stampHeight
-            if (exportWidth !== stampWidth || exportHeight !== stampHeight) {
-                const scaledCanvas = document.createElement('canvas')
-                scaledCanvas.width = exportWidth
-                scaledCanvas.height = exportHeight
-                const scaledCtx = scaledCanvas.getContext('2d')
-                if (scaledCtx) {
-                    scaledCtx.drawImage(saveCanvas, 0, 0, exportWidth, exportHeight)
-                    outputCanvas = scaledCanvas
-                }
-            }
+            const effectiveQuality = this.drawStampConfigs.realisticPostProcess?.enable
+                ? (this.drawStampConfigs.realisticPostProcess.jpegQuality ?? quality)
+                : quality
 
             let dataURL: string
             let filename: string
 
             if (format === 'svg') {
-                // 对于 SVG，将 PNG 数据嵌入到 SVG 中
                 const pngDataURL = outputCanvas.toDataURL('image/png')
                 const svgContent = `<svg xmlns="http://www.w3.org/2000/svg" width="${outputCanvas.width}" height="${outputCanvas.height}">
   <image href="${pngDataURL}" width="${outputCanvas.width}" height="${outputCanvas.height}"/>
@@ -907,27 +977,28 @@ export class DrawStampUtils {
                 dataURL = `data:image/svg+xml;base64,${btoa(binString)}`
                 filename = 'mystamp.svg'
             } else if (format === 'jpeg') {
-                // JPEG 格式，需要白色背景
-                const tempCanvas = document.createElement('canvas')
-                tempCanvas.width = outputCanvas.width
-                tempCanvas.height = outputCanvas.height
-                const tempCtx = tempCanvas.getContext('2d')
-                if (tempCtx) {
-                    tempCtx.fillStyle = '#FFFFFF'
-                    tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height)
-                    tempCtx.drawImage(outputCanvas, 0, 0, tempCanvas.width, tempCanvas.height)
-                    dataURL = tempCanvas.toDataURL('image/jpeg', quality)
+                if (this.drawStampConfigs.realisticPostProcess?.enable) {
+                    dataURL = outputCanvas.toDataURL('image/jpeg', effectiveQuality)
                 } else {
-                    dataURL = outputCanvas.toDataURL('image/jpeg', quality)
+                    const tempCanvas = document.createElement('canvas')
+                    tempCanvas.width = outputCanvas.width
+                    tempCanvas.height = outputCanvas.height
+                    const tempCtx = tempCanvas.getContext('2d')
+                    if (tempCtx) {
+                        tempCtx.fillStyle = '#FFFFFF'
+                        tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height)
+                        tempCtx.drawImage(outputCanvas, 0, 0, tempCanvas.width, tempCanvas.height)
+                        dataURL = tempCanvas.toDataURL('image/jpeg', effectiveQuality)
+                    } else {
+                        dataURL = outputCanvas.toDataURL('image/jpeg', effectiveQuality)
+                    }
                 }
                 filename = 'mystamp.jpg'
             } else {
-                // PNG 格式（默认）
                 dataURL = outputCanvas.toDataURL('image/png')
                 filename = 'mystamp.png'
             }
 
-            // 创建一个临时的 <a> 元素来触发下载
             const link = document.createElement('a')
             link.href = dataURL
             link.download = filename
@@ -935,13 +1006,11 @@ export class DrawStampUtils {
             link.click()
             document.body.removeChild(link)
 
-            // 恢复标尺
-            this.drawStampConfigs.ruler.showCrossLine = true
-            this.drawStampConfigs.ruler.showRuler = true
-            this.drawStampConfigs.ruler.showDashLine = true
-            this.drawStampConfigs.ruler.showSideRuler = true
-            this.drawStampConfigs.ruler.showFullRuler = true
-            this.drawStampConfigs.ruler.showCurrentPositionText = true
+            // 恢复标尺与视图缩放
+            this.scale = origScale
+            this.offsetX = origOffsetX
+            this.offsetY = origOffsetY
+            this.drawStampConfigs.ruler = originRuler
             this.refreshStamp()
         }, 50)
     }
@@ -956,13 +1025,17 @@ export class DrawStampUtils {
         targetHeight?: number
     ): Promise<string> {
         return new Promise((resolve) => {
-            // 图像与边框的间距
-            let imagePadding = 1
-            let stampWidth = (this.drawStampConfigs.width + imagePadding*2) * this.mmToPixel
-            let stampHeight = (this.drawStampConfigs.height + imagePadding*2) * this.mmToPixel
+            const imagePadding = 1.5
+            const stampWidth = (this.drawStampConfigs.width + imagePadding * 2) * this.mmToPixel
+            const stampHeight = (this.drawStampConfigs.height + imagePadding * 2) * this.mmToPixel
 
-            // 首先隐藏标尺与虚线
             const originRuler = { ...this.drawStampConfigs.ruler }
+            const origScale = this.scale
+            const origOffsetX = this.offsetX
+            const origOffsetY = this.offsetY
+            this.scale = 1
+            this.offsetX = 0
+            this.offsetY = 0
             this.drawStampConfigs.ruler.showCrossLine = false
             this.drawStampConfigs.ruler.showRuler = false
             this.drawStampConfigs.ruler.showDashLine = false
@@ -970,52 +1043,37 @@ export class DrawStampUtils {
             this.drawStampConfigs.ruler.showFullRuler = false
             this.drawStampConfigs.ruler.showCurrentPositionText = false
             
-            // 刷新渲染
             this.refreshStamp()
 
-            // 给渲染留出一帧时间
             setTimeout(() => {
                 const saveCanvas = document.createElement('canvas')
                 saveCanvas.width = stampWidth
                 saveCanvas.height = stampHeight
                 const saveCtx = saveCanvas.getContext('2d')
                 if (!saveCtx) {
-                    // 恢复标尺
+                    this.scale = origScale
+                    this.offsetX = origOffsetX
+                    this.offsetY = origOffsetY
                     this.drawStampConfigs.ruler = originRuler
                     this.refreshStamp()
                     resolve('')
                     return
                 }
-                saveCtx.clearRect(0, 0, stampWidth, stampHeight)
-                saveCtx.drawImage(
-                    this.canvas,
-                    RULER_WIDTH*this.mmToPixel + this.stampOffsetX * this.mmToPixel,
-                    RULER_HEIGHT*this.mmToPixel + this.stampOffsetY * this.mmToPixel,
+
+                const useRealistic = format !== 'svg'
+                const outputCanvas = this.buildExportCanvas(
+                    saveCanvas,
+                    saveCtx,
                     stampWidth,
                     stampHeight,
-                    imagePadding * this.mmToPixel,
-                    imagePadding * this.mmToPixel,
-                    stampWidth,
-                    stampHeight
+                    imagePadding,
+                    useRealistic,
+                    targetWidth,
+                    targetHeight
                 )
-
-                if (this.drawStampConfigs.agingEffect.applyAging) {
-                    this.addAgingEffect(saveCtx, stampWidth, stampHeight, false)
-                }
-
-                let outputCanvas = saveCanvas
-                const exportWidth = targetWidth && targetWidth > 0 ? targetWidth : stampWidth
-                const exportHeight = targetHeight && targetHeight > 0 ? targetHeight : stampHeight
-                if (exportWidth !== stampWidth || exportHeight !== stampHeight) {
-                    const scaledCanvas = document.createElement('canvas')
-                    scaledCanvas.width = exportWidth
-                    scaledCanvas.height = exportHeight
-                    const scaledCtx = scaledCanvas.getContext('2d')
-                    if (scaledCtx) {
-                        scaledCtx.drawImage(saveCanvas, 0, 0, exportWidth, exportHeight)
-                        outputCanvas = scaledCanvas
-                    }
-                }
+                const effectiveQuality = this.drawStampConfigs.realisticPostProcess?.enable
+                    ? (this.drawStampConfigs.realisticPostProcess.jpegQuality ?? quality)
+                    : quality
 
                 let dataURL: string
                 if (format === 'svg') {
@@ -1027,23 +1085,29 @@ export class DrawStampUtils {
                     const binString = Array.from(bytes).map(b => String.fromCharCode(b)).join('');
                     dataURL = `data:image/svg+xml;base64,${btoa(binString)}`
                 } else if (format === 'jpeg') {
-                    const tempCanvas = document.createElement('canvas')
-                    tempCanvas.width = outputCanvas.width
-                    tempCanvas.height = outputCanvas.height
-                    const tempCtx = tempCanvas.getContext('2d')
-                    if (tempCtx) {
-                        tempCtx.fillStyle = '#FFFFFF'
-                        tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height)
-                        tempCtx.drawImage(outputCanvas, 0, 0, tempCanvas.width, tempCanvas.height)
-                        dataURL = tempCanvas.toDataURL('image/jpeg', quality)
+                    if (this.drawStampConfigs.realisticPostProcess?.enable) {
+                        dataURL = outputCanvas.toDataURL('image/jpeg', effectiveQuality)
                     } else {
-                        dataURL = outputCanvas.toDataURL('image/jpeg', quality)
+                        const tempCanvas = document.createElement('canvas')
+                        tempCanvas.width = outputCanvas.width
+                        tempCanvas.height = outputCanvas.height
+                        const tempCtx = tempCanvas.getContext('2d')
+                        if (tempCtx) {
+                            tempCtx.fillStyle = '#FFFFFF'
+                            tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height)
+                            tempCtx.drawImage(outputCanvas, 0, 0, tempCanvas.width, tempCanvas.height)
+                            dataURL = tempCanvas.toDataURL('image/jpeg', effectiveQuality)
+                        } else {
+                            dataURL = outputCanvas.toDataURL('image/jpeg', effectiveQuality)
+                        }
                     }
                 } else {
                     dataURL = outputCanvas.toDataURL('image/png')
                 }
 
-                // 恢复标尺并重绘
+                this.scale = origScale
+                this.offsetX = origOffsetX
+                this.offsetY = origOffsetY
                 this.drawStampConfigs.ruler = originRuler
                 this.refreshStamp()
 
@@ -1052,9 +1116,12 @@ export class DrawStampUtils {
         })
     }
 
-    getExportBaseSize(padding: number = 1) {
-        const width = (this.drawStampConfigs.width + padding * 2) * this.mmToPixel
-        const height = (this.drawStampConfigs.height + padding * 2) * this.mmToPixel
+    getExportBaseSize(padding: number = 1.5) {
+        const extraPad = this.drawStampConfigs.realisticPostProcess?.enable
+            ? (this.drawStampConfigs.realisticPostProcess.paddingMm ?? 5.2)
+            : 0
+        const width = (this.drawStampConfigs.width + (padding + extraPad) * 2) * this.mmToPixel
+        const height = (this.drawStampConfigs.height + (padding + extraPad) * 2) * this.mmToPixel
         return { width, height }
     }
 
@@ -1073,20 +1140,17 @@ export class DrawStampUtils {
         targetHeight?: number
     ): Promise<string> {
         return new Promise((resolve, reject) => {
-            // 图像与边框的间距
-            let imagePadding = 1
-            let maxStampSize = Math.max(this.drawStampConfigs.width, this.drawStampConfigs.height)
-            let stampWidth = (this.drawStampConfigs.width + imagePadding*2) * this.mmToPixel
-            let stampHeight = (this.drawStampConfigs.height + imagePadding*2) * this.mmToPixel
+            const imagePadding = 1.5
+            const stampWidth = (this.drawStampConfigs.width + imagePadding * 2) * this.mmToPixel
+            const stampHeight = (this.drawStampConfigs.height + imagePadding * 2) * this.mmToPixel
 
-            // 首先隐藏标尺
-            const originalShowCrossLine = this.drawStampConfigs.ruler.showCrossLine
-            const originalShowRuler = this.drawStampConfigs.ruler.showRuler
-            const originalShowDashLine = this.drawStampConfigs.ruler.showDashLine
-            const originalShowSideRuler = this.drawStampConfigs.ruler.showSideRuler
-            const originalShowFullRuler = this.drawStampConfigs.ruler.showFullRuler
-            const originalShowCurrentPositionText = this.drawStampConfigs.ruler.showCurrentPositionText
-
+            const originRuler = { ...this.drawStampConfigs.ruler }
+            const origScale = this.scale
+            const origOffsetX = this.offsetX
+            const origOffsetY = this.offsetY
+            this.scale = 1
+            this.offsetX = 0
+            this.offsetY = 0
             this.drawStampConfigs.ruler.showCrossLine = false
             this.drawStampConfigs.ruler.showRuler = false
             this.drawStampConfigs.ruler.showDashLine = false
@@ -1097,7 +1161,6 @@ export class DrawStampUtils {
 
             setTimeout(() => {
                 try {
-                    // 创建一个新的 canvas 元素
                     const saveCanvas = document.createElement('canvas')
                     saveCanvas.width = stampWidth
                     saveCanvas.height = stampHeight
@@ -1107,81 +1170,54 @@ export class DrawStampUtils {
                         return
                     }
 
-                    // 清除画布，使背景透明
-                    saveCtx.clearRect(0, 0, stampWidth, stampHeight)
-
-                    // 将原始 canvas 中的印章部分绘制到新的 canvas 上
-                    saveCtx.drawImage(
-                        this.canvas,
-                        RULER_WIDTH*this.mmToPixel + this.stampOffsetX * this.mmToPixel,
-                        RULER_HEIGHT*this.mmToPixel + this.stampOffsetY * this.mmToPixel,
+                    const outputCanvas = this.buildExportCanvas(
+                        saveCanvas,
+                        saveCtx,
                         stampWidth,
                         stampHeight,
-                        imagePadding * this.mmToPixel,
-                        imagePadding * this.mmToPixel,
-                        stampWidth,
-                        stampHeight
+                        imagePadding,
+                        true,
+                        targetWidth,
+                        targetHeight
                     )
-
-                    // 如果启用了做旧效果，在新的 canvas 上应用做旧效果
-                    if (this.drawStampConfigs.agingEffect.applyAging) {
-                        this.addAgingEffect(saveCtx, stampWidth, stampHeight, false)
-                    }
-
-                    // 如果需要自定义导出尺寸，创建缩放后的画布
-                    let outputCanvas = saveCanvas
-                    const exportWidth = targetWidth && targetWidth > 0 ? targetWidth : stampWidth
-                    const exportHeight = targetHeight && targetHeight > 0 ? targetHeight : stampHeight
-                    if (exportWidth !== stampWidth || exportHeight !== stampHeight) {
-                        const scaledCanvas = document.createElement('canvas')
-                        scaledCanvas.width = exportWidth
-                        scaledCanvas.height = exportHeight
-                        const scaledCtx = scaledCanvas.getContext('2d')
-                        if (scaledCtx) {
-                            scaledCtx.drawImage(saveCanvas, 0, 0, exportWidth, exportHeight)
-                            outputCanvas = scaledCanvas
-                        }
-                    }
+                    const effectiveQuality = this.drawStampConfigs.realisticPostProcess?.enable
+                        ? (this.drawStampConfigs.realisticPostProcess.jpegQuality ?? quality)
+                        : quality
 
                     let dataURL: string
-
                     if (format === 'jpeg') {
-                        // JPEG 格式，需要白色背景
-                        const tempCanvas = document.createElement('canvas')
-                        tempCanvas.width = outputCanvas.width
-                        tempCanvas.height = outputCanvas.height
-                        const tempCtx = tempCanvas.getContext('2d')
-                        if (tempCtx) {
-                            tempCtx.fillStyle = '#FFFFFF'
-                            tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height)
-                            tempCtx.drawImage(outputCanvas, 0, 0, tempCanvas.width, tempCanvas.height)
-                            dataURL = tempCanvas.toDataURL('image/jpeg', quality)
+                        if (this.drawStampConfigs.realisticPostProcess?.enable) {
+                            dataURL = outputCanvas.toDataURL('image/jpeg', effectiveQuality)
                         } else {
-                            dataURL = outputCanvas.toDataURL('image/jpeg', quality)
+                            const tempCanvas = document.createElement('canvas')
+                            tempCanvas.width = outputCanvas.width
+                            tempCanvas.height = outputCanvas.height
+                            const tempCtx = tempCanvas.getContext('2d')
+                            if (tempCtx) {
+                                tempCtx.fillStyle = '#FFFFFF'
+                                tempCtx.fillRect(0, 0, tempCanvas.width, tempCanvas.height)
+                                tempCtx.drawImage(outputCanvas, 0, 0, tempCanvas.width, tempCanvas.height)
+                                dataURL = tempCanvas.toDataURL('image/jpeg', effectiveQuality)
+                            } else {
+                                dataURL = outputCanvas.toDataURL('image/jpeg', effectiveQuality)
+                            }
                         }
                     } else {
-                        // PNG 格式（默认）
                         dataURL = outputCanvas.toDataURL('image/png')
                     }
 
-                    // 恢复标尺设置
-                    this.drawStampConfigs.ruler.showCrossLine = originalShowCrossLine
-                    this.drawStampConfigs.ruler.showRuler = originalShowRuler
-                    this.drawStampConfigs.ruler.showDashLine = originalShowDashLine
-                    this.drawStampConfigs.ruler.showSideRuler = originalShowSideRuler
-                    this.drawStampConfigs.ruler.showFullRuler = originalShowFullRuler
-                    this.drawStampConfigs.ruler.showCurrentPositionText = originalShowCurrentPositionText
+                    this.scale = origScale
+                    this.offsetX = origOffsetX
+                    this.offsetY = origOffsetY
+                    this.drawStampConfigs.ruler = originRuler
                     this.refreshStamp()
 
                     resolve(dataURL)
                 } catch (error) {
-                    // 恢复标尺设置
-                    this.drawStampConfigs.ruler.showCrossLine = originalShowCrossLine
-                    this.drawStampConfigs.ruler.showRuler = originalShowRuler
-                    this.drawStampConfigs.ruler.showDashLine = originalShowDashLine
-                    this.drawStampConfigs.ruler.showSideRuler = originalShowSideRuler
-                    this.drawStampConfigs.ruler.showFullRuler = originalShowFullRuler
-                    this.drawStampConfigs.ruler.showCurrentPositionText = originalShowCurrentPositionText
+                    this.scale = origScale
+                    this.offsetX = origOffsetX
+                    this.offsetY = origOffsetY
+                    this.drawStampConfigs.ruler = originRuler
                     this.refreshStamp()
 
                     reject(error)
@@ -1481,10 +1517,16 @@ export class DrawStampUtils {
             offscreenCtx.lineTo(centerX - halfWidth, centerY + halfHeight)
             offscreenCtx.closePath()
         } else {
-            // 椭圆裁剪区域
-            offscreenCtx.ellipse(centerX, centerY, radiusX, radiusY, 0, 0, Math.PI * 2)
+            // 椭圆裁剪区域（向外扩充半个边框线宽 + 1.5mm 缓冲，避免外圈外侧毛边与印油渗墨被几何椭圆硬切断）
+            const outerBufferPx = (this.drawStampConfigs.outBorder.innerCircleLineWidth * 0.5 + 1.5) * this.mmToPixel
+            offscreenCtx.ellipse(centerX, centerY, radiusX + outerBufferPx, radiusY + outerBufferPx, 0, 0, Math.PI * 2)
         }
         offscreenCtx.clip()
+
+        // 当全局物理做旧开启时，统一由物理场接管字模浸润与连通磨损，屏蔽单字符旧版碎白点打孔
+        const useUnifiedPhysicalAging =
+            this.drawStampConfigs.agingEffect.applyAging &&
+            this.drawStampConfigs.agingEffect.agingMode !== 'legacy'
         
         // ------------------ 第一阶段：做旧前的渲染 (Pre-aging rendering) ------------------
         
@@ -1494,7 +1536,10 @@ export class DrawStampUtils {
         }
         // 如果没有图片，绘制五角星 (如果 drawAging 不为 false，默认做旧)
         if (this.drawStampConfigs.drawStar.drawStar && this.drawStampConfigs.drawStar.drawAging !== false) {
-            this.drawSvgUtils.drawStarShape(offscreenCtx, this.drawStampConfigs.drawStar, centerX, centerY, this.drawStampConfigs.primaryColor)
+            const starCfg = useUnifiedPhysicalAging
+                ? { ...this.drawStampConfigs.drawStar, drawAging: false, drawRoughEdge: false }
+                : this.drawStampConfigs.drawStar
+            this.drawSvgUtils.drawStarShape(offscreenCtx, starCfg, centerX, centerY, this.drawStampConfigs.primaryColor)
         }
         if (this.drawStampConfigs.svgList && this.drawStampConfigs.svgList.length > 0) {
             this.drawSvgList(offscreenCtx, this.drawStampConfigs.svgList, centerX, centerY)
@@ -1504,7 +1549,9 @@ export class DrawStampUtils {
             this.drawImageList(offscreenCtx, this.drawStampConfigs.imageList, centerX, centerY)
         }
         // 绘制公司文字内容（支持椭圆和矩形，过滤出需要做旧的公司名）
-        const agingCompanyList = this.drawStampConfigs.companyList.filter(c => c.drawAging !== false)
+        const agingCompanyList = this.drawStampConfigs.companyList
+            .filter(c => c.drawAging !== false)
+            .map(c => (useUnifiedPhysicalAging ? { ...c, drawAging: false, drawRoughEdge: false } : c))
         if (agingCompanyList.length > 0) {
             if (stampShape === 'rectangle' || stampShape === 'rhombus' || stampShape === 'triangle') {
                 this.drawCompanyUtils.drawCompanyList(
@@ -1529,25 +1576,37 @@ export class DrawStampUtils {
             }
         }
         // 绘制印章类型（过滤出需要做旧的印章类型）
-        const agingStampTypeList = this.drawStampConfigs.stampTypeList.filter(t => t.drawAging !== false)
+        const agingStampTypeList = this.drawStampConfigs.stampTypeList
+            .filter(t => t.drawAging !== false)
+            .map(t => (useUnifiedPhysicalAging ? { ...t, drawAging: false, drawRoughEdge: false } : t))
         if (agingStampTypeList.length > 0) {
             this.drawStampTypeUtils.drawStampTypeList(offscreenCtx, agingStampTypeList, centerX, centerY, radiusX, this.drawStampConfigs.primaryColor)
         }
-        // 绘制编码文字内容，边框 of 圆形文字（过滤出需要做旧的编码）
+        // 绘制编码文字内容（统一物理做旧模式下，除非显式设置 drawAging === false 且非空，否则编码与印面同步受压磨损）
         const stampCodes: ICode[] = (this.drawStampConfigs.stampCodeList && this.drawStampConfigs.stampCodeList.length > 0)
             ? this.drawStampConfigs.stampCodeList
             : this.drawStampConfigs.stampCode
                 ? [this.drawStampConfigs.stampCode]
                 : []
 
-        const agingCodes = stampCodes.filter(code => code.drawAging === true)
+        const shouldAgeCode = (code: ICode) =>
+            useUnifiedPhysicalAging ? code.drawAging !== false : code.drawAging === true
+
+        const agingCodes = stampCodes.filter(shouldAgeCode)
         for (const code of agingCodes) {
             const codeColor = code.color || this.drawStampConfigs.primaryColor
-            this.drawCodeUtils.drawCode(offscreenCtx, code, centerX, centerY, radiusX, radiusY, codeColor)
+            const codeCfg = useUnifiedPhysicalAging ? { ...code, drawAging: false, drawRoughEdge: false } : code
+            this.drawCodeUtils.drawCode(offscreenCtx, codeCfg, centerX, centerY, radiusX, radiusY, codeColor)
         }
         // 绘制税号文字内容（如果需要做旧）
-        if (this.drawStampConfigs.taxNumber && this.drawStampConfigs.taxNumber.drawAging === true) {
-            this.drawTaxNumberUtils.drawTaxNumber(offscreenCtx, this.drawStampConfigs.taxNumber, centerX, centerY, this.drawStampConfigs.primaryColor)
+        const shouldAgeTax = useUnifiedPhysicalAging
+            ? this.drawStampConfigs.taxNumber?.drawAging !== false
+            : this.drawStampConfigs.taxNumber?.drawAging === true
+        if (this.drawStampConfigs.taxNumber && shouldAgeTax) {
+            const taxCfg = useUnifiedPhysicalAging
+                ? { ...this.drawStampConfigs.taxNumber, drawAging: false, drawRoughEdge: false }
+                : this.drawStampConfigs.taxNumber
+            this.drawTaxNumberUtils.drawTaxNumber(offscreenCtx, taxCfg, centerX, centerY, this.drawStampConfigs.primaryColor)
         }
         // 绘制自定义线条
         if (this.drawStampConfigs.lineList && this.drawStampConfigs.lineList.length > 0) {
@@ -1579,8 +1638,20 @@ export class DrawStampUtils {
         }
 
         // ------------------ 中间做旧处理 (Apply aging to offscreen context) ------------------
-        if (isEllipseShape && this.drawStampConfigs.agingEffect.applyAging) {
-            this.addAgingEffect(offscreenCtx, offscreenCanvas.width, offscreenCanvas.height, refreshOld)
+        if (this.drawStampConfigs.agingEffect.applyAging && (isEllipseShape || useUnifiedPhysicalAging)) {
+            const borderWidthPx = (this.drawStampConfigs.outBorder.drawInnerCircle
+                ? this.drawStampConfigs.outBorder.innerCircleLineWidth
+                : 1.2) * this.mmToPixel
+            this.addAgingEffect(offscreenCtx, offscreenCanvas.width, offscreenCanvas.height, refreshOld, {
+                centerX,
+                centerY,
+                radiusX,
+                radiusY,
+                borderWidthPx,
+                mmToPixel: this.mmToPixel,
+                primaryColor: this.drawStampConfigs.primaryColor,
+                isEllipse: isEllipseShape
+            })
         }
 
         // ------------------ 第三阶段：做旧后的渲染 (Post-aging rendering, 高清层) ------------------
@@ -1620,13 +1691,13 @@ export class DrawStampUtils {
             this.drawStampTypeUtils.drawStampTypeList(offscreenCtx, clearStampTypeList, centerX, centerY, radiusX, this.drawStampConfigs.primaryColor)
         }
         // 绘制编码（过滤出不做旧的编码）
-        const clearCodes = stampCodes.filter(code => code.drawAging !== true)
+        const clearCodes = stampCodes.filter(code => !shouldAgeCode(code))
         for (const code of clearCodes) {
             const codeColor = code.color || this.drawStampConfigs.primaryColor
             this.drawCodeUtils.drawCode(offscreenCtx, code, centerX, centerY, radiusX, radiusY, codeColor)
         }
         // 绘制税号（如果不需要做旧）
-        if (this.drawStampConfigs.taxNumber && this.drawStampConfigs.taxNumber.drawAging !== true) {
+        if (this.drawStampConfigs.taxNumber && !shouldAgeTax) {
             this.drawTaxNumberUtils.drawTaxNumber(offscreenCtx, this.drawStampConfigs.taxNumber, centerX, centerY, this.drawStampConfigs.primaryColor)
         }
 

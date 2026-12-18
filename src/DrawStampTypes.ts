@@ -119,11 +119,49 @@ export type IAgingEffectParams = {
     seed: number // 随机种子
 }
 
+// 手动做旧擦除点参数
+export type IManualAgingPoint = {
+    x: number // x轴位置 (px)
+    y: number // y轴位置 (px)
+    radius: number // 作用半径 (px)
+    intensity: number // 擦除强度 (0-1)
+    seed: number // 随机种子
+}
+
 // 做旧效果
 export type IAgingEffect = {
     applyAging: boolean // 是否应用做旧效果
-    agingIntensity: number // 做旧效果强度
-    agingEffectParams: IAgingEffectParams[] // 保存做旧效果的参数数组
+    agingIntensity: number // 做旧效果强度 (0-100)
+    agingEffectParams: IAgingEffectParams[] // 保存旧版做旧效果的参数数组（兼容保留）
+    agingMode?: 'physical' | 'legacy' // 做旧算法模式：physical=真实物理压力场与连通磨损，legacy=旧版像素噪点
+    seed?: number // 物理做旧随机种子
+    pressureAngle?: number // 盖章手压偏心方向角度 (0-360度，重压朝向)
+    pressureGradient?: number // 盖章受力不均梯度 (0-100，越大轻重反差越明显)
+    inkWetness?: number // 印油饱满与浸润度 (0-100，控制字模圆润膨胀、边缘积墨与微粘连)
+    edgeBleed?: number // 边缘毛细渗墨与微凹凸强度 (0-100)
+    hollowRingStrength?: number // 外圈受压挤压空心条带强度 (0-100)
+    smudgeStrength?: number // 局部微蹭印/笔画粘连强度 (0-100)
+    manualAgingPoints?: IManualAgingPoint[] // 手动点击做旧区域列表
+}
+
+// 真实光学成像与盖章姿态退化配置（导出/批量渲染增强）
+export type IRealisticPostProcess = {
+    enable: boolean // 是否启用真实拍照/扫描退化与盖章姿态模拟
+    rotationAngle?: number // 指定旋转角度（度）；若未指定且 rotationRange > 0 则按 seed 随机
+    rotationRange?: number // 随机旋转最大角度范围（度，例如 15 表示 ±3°~±15°）
+    scaleX?: number // 水平微形变比例 (如 0.98~1.02)
+    scaleY?: number // 垂直微形变比例 (如 0.98~1.02)
+    skewX?: number // 水平微透视倾斜弧度
+    skewY?: number // 垂直微透视倾斜弧度
+    paddingMm?: number // 四周自然白纸留白边距 (mm，默认 5.5)
+    offsetJitterMm?: number // 印章中心随机偏移幅度 (mm，默认 1.2)
+    paperTint?: [number, number, number] // 纸张基础 RGB 底色 (如 [251, 250, 248])
+    paperTexture?: number // 纸张纤维纹理与环境明暗梯度强度 (0-100)
+    defocusBlur?: number // 镜头/扫描微离焦模糊半径 (px，如 0.45~0.85)
+    chromaticSpread?: number // 红墨通道微色散扩散 (px，如 0.25)
+    sensorNoise?: number // 光学传感器亮度/色彩底噪强度 (0-10)
+    jpegQuality?: number // 导出 JPEG 压缩质量 (0.78~0.94)
+    seed?: number // 随机种子
 }
 
 // 图片配置
@@ -281,4 +319,5 @@ export type IDrawStampConfig = {
     mmToPixel: number // 毫米到像素的转换比例
     outBorder: IInnerCircle // 外圈圆
     lockTriangleEquilateral?: boolean // 是否固定三角形为等边三角形
+    realisticPostProcess?: IRealisticPostProcess // 真实光学成像与盖章姿态后处理配置
 }

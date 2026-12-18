@@ -198,7 +198,7 @@
     }
   ],
   "stampCode": {
-    "code": "3203117001982",
+    "code": "",
     "compression": 0.86,
     "fontHeight": 1.95,
     "fontFamily": "DengXian, Arial, sans-serif",
@@ -216,7 +216,7 @@
   },
   "stampCodeList": [
     {
-      "code": "3203117001982",
+      "code": "",
       "compression": 0.86,
       "fontHeight": 1.9,
       "fontFamily": "DengXian, Arial, sans-serif",

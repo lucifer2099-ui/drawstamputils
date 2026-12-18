@@ -195,7 +195,7 @@ async function main() {
 
     const companies = [];
 
-    // 1. 读取 Excel 公司列表（支持 A列:公司名, B列:数量, C列:类型[com/pl/ht], D列[可选]:自定义印章类型文字, E列[可选]:自定义13位防伪编码）
+    // 1. 读取 Excel 公司列表（支持 A列:公司名, B列:数量, C列:类型[com/pl/ht], D列:是否开启防伪编码[仅填1开启，个体工商户强制不开启]）
     if (fs.existsSync(excelPath)) {
         try {
             const workbook = XLSX.readFile(excelPath);
@@ -226,21 +226,23 @@ async function main() {
                     }
                 }
                 const type = row.length > 2 ? String(row[2] || '').trim().toLowerCase() : '';
-                const customStampType = row.length > 3 ? String(row[3] || '').trim() : '';
-                const customCode = row.length > 4 ? String(row[4] || '').trim() : '';
-                companies.push({ name, count, type, customStampType, customCode });
+                const dColRaw = row.length > 3 && row[3] !== undefined && row[3] !== null ? String(row[3]).trim() : '';
+                const isIndividualBusiness = type === 'pl' || /个体(工商)?户/.test(name);
+                const enableCode = !isIndividualBusiness && dColRaw === '1';
+                companies.push({ name, count, type, enableCode, isIndividualBusiness });
             }
         } catch (err) {
             console.warn('⚠️ 读取 Excel 文件失败:', err.message);
         }
     }
 
-    // 若 Excel 未配置或不存在，自动从 json 目录中直接发现企业配置文件
+    // 若 Excel 未配置或不存在，自动从 json 目录中直接发现企业配置文件（默认不开启防伪编码）
     if (companies.length === 0 && fs.existsSync(templateJsonDir)) {
         const jsonFiles = fs.readdirSync(templateJsonDir).filter(f => f.endsWith('.json') && !['general.json', 'general-pl.json', 'general-com.json'].includes(f));
         for (const file of jsonFiles) {
             const name = path.basename(file, '.json');
-            companies.push({ name, count: 1, type: '', customStampType: '', customCode: '' });
+            const isIndividualBusiness = /个体(工商)?户/.test(name);
+            companies.push({ name, count: 1, type: '', enableCode: false, isIndividualBusiness });
         }
     }
 
@@ -250,7 +252,7 @@ async function main() {
     }
 
     console.log(`📋 共获取到 ${companies.length} 个目标企业:`);
-    console.log(companies.map(c => ` - ${c.name} (生成数量: ${c.count}张${c.type ? `, 类型: ${c.type}` : ''})`).join('\n'));
+    console.log(companies.map(c => ` - ${c.name} (生成数量: ${c.count}张${c.type ? `, 类型: ${c.type}` : ''}, 防伪编码: ${c.enableCode ? '开启' : '关闭'})`).join('\n'));
 
     // 过滤掉 output 目录中已有结果文件的企业（除非传入 --force）
     const pendingCompanies = [];
@@ -407,12 +409,14 @@ async function main() {
             continue;
         }
 
-        const sealCode = item.customCode || generateDeterministicSealCode(companyName);
+        // 防伪编码规则：默认不开启；仅当 company.xlsx D列为 1 且非个体工商户（type !== 'pl' 且名称不含个体工商户/个体户）时开启
+        const shouldEnableCode = Boolean(item.enableCode) && !item.isIndividualBusiness;
+        const sealCode = shouldEnableCode ? generateDeterministicSealCode(companyName) : '';
 
         if (isGeneralTemplate) {
-            console.log(`✨ [${companyName}] 类型 [${type || '默认合同章'}]，加载模板 [${templateFileName}]，备案编码 [${sealCode}]...`);
+            console.log(`✨ [${companyName}] 类型 [${type || '默认合同章'}]，加载模板 [${templateFileName}]，防伪编码 [${shouldEnableCode ? sealCode : '未开启'}]...`);
 
-            // 替换企业名称并根据等效字数自适应弧度、字高与压缩比（确保与底部 13 位防伪编码留出黄金间距）
+            // 替换企业名称并根据等效字数自适应弧度、字高与压缩比
             const effectiveUnits = computeEffectiveArcUnits(companyName);
             const targetDeg = Math.min(242, Math.max(218, 204 + effectiveUnits * 2.15));
             const targetPiRatio = targetDeg / 180;
@@ -441,43 +445,21 @@ async function main() {
             if (configToUse.companyList && Array.isArray(configToUse.companyList)) {
                 configToUse.companyList.forEach(applyCompanyParams);
             }
+        } else {
+            console.log(`✨ [${companyName}] 匹配到专属配置文件 [${templateFileName}]，防伪编码 [${shouldEnableCode ? (configToUse.stampCode?.code || sealCode) : '未开启'}]，开始生成 ${generateCount} 张真实感印章...`);
+        }
 
-            // 如果 Excel D 列指定了自定义印章类型文字（例如“合同专用章”/“财务专用章”），动态注入并微调五角星位置
-            if (item.customStampType) {
-                const baseTypeCfg = configToUse.stampType || {
-                    fontHeight: 4.45,
-                    fontFamily: "DengXian, FangSong, STFangsong, SimSun, sans-serif",
-                    fontWidth: 3.4,
-                    compression: 0.82,
-                    letterSpacing: 0.35,
-                    positionX: 0,
-                    positionY: 0.45,
-                    fontWeight: 600,
-                    textStretch: 1.04,
-                    lineSpacing: 1.5,
-                    orientation: 'horizontal',
-                    rotation: 0,
-                    color: configToUse.primaryColor || '#db1f14',
-                    drawAging: true
-                };
-                const injectedType = { ...baseTypeCfg, stampType: item.customStampType };
-                configToUse.stampType = injectedType;
-                configToUse.stampTypeList = [injectedType];
-                if (configToUse.drawStar) {
-                    configToUse.drawStar.starDiameter = Math.min(configToUse.drawStar.starDiameter || 12.2, 12.2);
-                    configToUse.drawStar.starPositionY = -1.1;
-                }
-            }
-
-            // 注入同一企业恒定专属的 13 位公安备案防伪编码
+        // 统一执行防伪编码开关策略（默认关闭、仅 D列=1 开启、个体工商户强制关闭）
+        if (shouldEnableCode) {
+            const finalCode = (!isGeneralTemplate && configToUse.stampCode?.code) ? configToUse.stampCode.code : sealCode;
             if (configToUse.stampCode) {
-                configToUse.stampCode.code = sealCode;
+                configToUse.stampCode.code = finalCode;
                 configToUse.stampCode.fontWeight = 600;
                 configToUse.stampCode.fontHeight = 1.95;
                 configToUse.stampCode.drawAging = true;
             }
             if (configToUse.stampCodeList && Array.isArray(configToUse.stampCodeList) && configToUse.stampCodeList.length > 0) {
-                configToUse.stampCodeList[0].code = sealCode;
+                configToUse.stampCodeList[0].code = finalCode;
                 configToUse.stampCodeList[0].fontWeight = 600;
                 configToUse.stampCodeList[0].fontHeight = 1.95;
                 configToUse.stampCodeList[0].drawAging = true;
@@ -485,7 +467,14 @@ async function main() {
                 configToUse.stampCodeList = [JSON.parse(JSON.stringify(configToUse.stampCode))];
             }
         } else {
-            console.log(`✨ [${companyName}] 匹配到专属配置文件 [${templateFileName}]，开始生成 ${generateCount} 张真实感印章...`);
+            if (configToUse.stampCode) {
+                configToUse.stampCode.code = '';
+            }
+            if (configToUse.stampCodeList && Array.isArray(configToUse.stampCodeList)) {
+                configToUse.stampCodeList.forEach((c) => {
+                    c.code = '';
+                });
+            }
         }
 
         // 确保目标输出目录存在

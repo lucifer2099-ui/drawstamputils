@@ -433,9 +433,10 @@ async function main() {
                 companyObj.companyName = companyName;
                 companyObj.borderOffset = 1.85;
                 companyObj.textDistributionFactor = dynamicFactor;
+                companyObj.fontFamily = 'FangSong, STFangsong, FangSong_GB2312, SimSun, serif';
                 companyObj.fontHeight = adaptiveFontHeight;
                 companyObj.compression = adaptiveCompression;
-                companyObj.fontWeight = 400;
+                companyObj.fontWeight = 500;
                 companyObj.textStretch = 1.1;
                 companyObj.adjustEllipseText = false;
             };

@@ -423,19 +423,20 @@ async function main() {
             const dynamicFactor = Number((effectiveUnits / (4 * (targetPiRatio - 0.5))).toFixed(3));
 
             const adaptiveFontHeight = effectiveUnits > 16
-                ? Math.max(5.1, Number((6.05 - (effectiveUnits - 14) * 0.14).toFixed(2)))
-                : (type === 'pl' ? 5.65 : 6.05);
+                ? Math.max(5.35, Number((6.35 - (effectiveUnits - 14) * 0.14).toFixed(2)))
+                : (type === 'pl' ? 5.85 : 6.35);
             const adaptiveCompression = effectiveUnits > 15
                 ? Math.max(0.54, Number((0.64 - (effectiveUnits - 13) * 0.016).toFixed(2)))
                 : 0.64;
 
             const applyCompanyParams = (companyObj) => {
                 companyObj.companyName = companyName;
+                companyObj.borderOffset = 1.85;
                 companyObj.textDistributionFactor = dynamicFactor;
                 companyObj.fontHeight = adaptiveFontHeight;
                 companyObj.compression = adaptiveCompression;
                 companyObj.fontWeight = 400;
-                companyObj.textStretch = 1.06;
+                companyObj.textStretch = 1.1;
                 companyObj.adjustEllipseText = false;
             };
 

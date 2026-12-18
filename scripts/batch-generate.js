@@ -418,7 +418,7 @@ async function main() {
 
             // 替换企业名称并根据等效字数自适应弧度、字高与压缩比
             const effectiveUnits = computeEffectiveArcUnits(companyName);
-            const targetDeg = Math.min(242, Math.max(218, 204 + effectiveUnits * 2.15));
+            const targetDeg = Math.min(282, Math.max(255, 236 + effectiveUnits * 2.65));
             const targetPiRatio = targetDeg / 180;
             const dynamicFactor = Number((effectiveUnits / (4 * (targetPiRatio - 0.5))).toFixed(3));
 
@@ -426,8 +426,8 @@ async function main() {
                 ? Math.max(5.35, Number((6.35 - (effectiveUnits - 14) * 0.14).toFixed(2)))
                 : (type === 'pl' ? 5.85 : 6.35);
             const adaptiveCompression = effectiveUnits > 15
-                ? Math.max(0.54, Number((0.64 - (effectiveUnits - 13) * 0.016).toFixed(2)))
-                : 0.64;
+                ? Math.max(0.58, Number((0.72 - (effectiveUnits - 13) * 0.016).toFixed(2)))
+                : 0.72;
 
             const applyCompanyParams = (companyObj) => {
                 companyObj.companyName = companyName;

@@ -99,9 +99,9 @@
   },
   "company": {
     "companyName": "徐州螺壳娱乐管理有限公司",
-    "compression": 0.68,
+    "compression": 0.72,
     "borderOffset": 1.85,
-    "textDistributionFactor": 3.81,
+    "textDistributionFactor": 3.04,
     "fontFamily": "DengXian, FangSong, STFangsong, SimSun, sans-serif",
     "fontHeight": 6.2,
     "fontWeight": 400,
